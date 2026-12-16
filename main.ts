@@ -1,12 +1,13 @@
-// TWIN ATLAS | Offline edition for the make.fun spot-the-difference challenge
-// The atlas spans 12 districts with 20 plates each. Its 240 scenes contain
-// 2,000 differences. Players can earn 720 campaign stars and explore 8 modes.
+// TWIN ATLAS | Stitch two moments of the same place
+// This edition opens on scene 19 of 240, Breeze Pier in Harbor.
+// Across 12 districts the campaign has 2,000 differences and 720 stars.
+// All 8 modes share one offline file and the same deterministic scenes.
 //
-// Run this entry point from Node with MAKEFUN_OUTPUT_DIR set to a fresh folder.
-// The game starts in game/index.html. We stage that file and the four plates
-// under the output directory before buildDossier reads them into dossier.json.
-// Filename order puts Harbor first, then the campaign map, the results screen
-// with a replay and heatmap, and finally Aquarium at low tide and high tide.
+// The four browser captures follow the player from the harbor to the map,
+// then to a completed round with click replay, and finally to the aquarium.
+// A filename sort puts the two linked Harbor canvases on the cover.
+// Stage the single HTML and these four PNGs before building dossier.json.
+// Set MAKEFUN_OUTPUT_DIR to an empty directory to reproduce the export locally.
 
 import { cpSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { closeSync, lstatSync, openSync, readdirSync, readSync } from 'node:fs';

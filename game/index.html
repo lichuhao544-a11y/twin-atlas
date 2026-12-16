@@ -6,7 +6,208 @@
 <meta name="theme-color" content="#102f42">
 <link rel="icon" href="data:,">
 <title>TWIN ATLAS — stitch two moments of the same place: 240 scenes, 2,000 differences, 12 districts, 12 kinds of lie, 720 stars, 8 modes, daily seed</title>
+<script>
+"use strict";
+/* TWIN ATLAS  |  From a seed to a stitched pair
+   Compare two moments of one place. Each correct click joins the two prints.
+   The game and its drawing tools live in this file. No downloads or imports.
+
+   240 scenes in 12 districts, with 20 stops on every route.
+   2,000 differences. Each scene samples 5, 8 or 12 distinct kinds.
+   240 named props. Each has its own drawing function and collection card.
+   720 campaign stars, 48 medals, 8 modes and 4 tools.
+   Verify the totals, candidate locations and rendered pixels with await Atlas.verify().
+
+   00A / Placement and rendering
+   Assign the most constrained changes first. A rejected choice gives its
+   slot back. Paint a shared background once, draw both sets of props, then
+   apply the two lighting treatments. Cache only the last three new pairs. */
+function placeSeededDifferences(scene){
+  const r=rng(scene.seed^0xcafe);
+  let deck=shuffle([11,12,13,14,15,16,17,18,19],r);
+  let spots=(scene.d?locations(scene,r):slots).map(([x,y],i)=>{
+    const id=i<11?i:deck[i-11];
+    const info=scene.d?{ship:0,tower:0}:route(scene.seed);
+    if(i===1||i===9||i===10)x+=info.ship;
+    if(i===3)x+=info.tower;
+    if(!scene.d&&(i>=11||[2,6,7,8].includes(i))){
+      x+=Math.round((r()-.5)*(i===7?45:i===6?33:8));
+      y+=Math.round((r()-.5)*(i===7?24:7))
+    }
+    let a={paint:[red,sea,"#f79522","#006eab"][Math.floor(r()*4)],pattern:false,number:(id===4?27:56),
+      dx:0,angle:0,flip:false,size:1,hidden:false,metal:false,count:3,shadow:i>=11};
+    if([1,5,7].includes(id))a.paint=red;
+    if(id===4)a.paint=deep;
+    if(scene.d&&id!==4)a.paint=palettes[scene.d][Math.floor(r()*3)];
+    return {id,prop:scene.d*20+id,x:scene.seed%2?x:W-x,y,a,b:{...a},kind:-1,slot:i}
+  });
+  let kinds=shuffle(lies.map((_,k)=>k),r).slice(0,scene.n);
+  const options=k=>shuffle(spots.filter(s=>lies[k][1].includes(s.id)),r);
+  // Evergreen Tower anchors the snowman in the winter collection.
+
+  let choices=kinds.map(k=>({k,items:options(k)})).sort((a,b)=>a.items.length-b.items.length);
+  const selected=[];
+  function match(n){
+    if(n===choices.length)return true;
+    const {k,items}=choices[n];
+    for(const s of items){
+      if(selected.some(t=>dist(t,s)<gap))continue;
+      selected.push(s);s.kind=k;
+      if(match(n+1))return true;
+      selected.pop();s.kind=-1
+    }
+    return false
+  }
+  if(scene.seed===217365)choices.find(q=>q.k===0).items=spots.filter(t=>t.id===0);
+  if(!match(0))throw Error("No legal placement for "+scene.name);
+  arrangeDistrictProps(scene,spots);
+  for(let s of selected){
+    const [key,,tag,apply]=lies[s.kind];
+    apply(s.a,s.b);
+    s.label=tag+(s.kind<2?" "+props[s.prop][0].toUpperCase():"");
+    s.key=key
+  }
+  return {scene,spots,targets:selected.sort((a,b)=>a.y-b.y)}
+}
+function cacheTwinCanvases(model,accessible){
+  const key=model.scene.d+"-"+model.scene.seed+"."+accessible;
+  if(!cache.has(key)){
+    const bg=drawDistrictLandscape(model.scene,2);
+    cache.set(key,[0,1].map(i=>applyMomentLighting(renderMoment(model,bg,i,2,accessible),i,2,model.scene.d)));
+    if(cache.size>3)cache.delete(cache.keys().next().value)
+  }
+  return cache.get(key)
+}
+function renderMoment(model,bg,side,scale,accessible=false){
+  const page=layer(scale);
+  c.drawImage(bg,0,0,W,H);
+  drawPropMounts(model);
+  for(let s of model.spots){
+    // The master is flipped already. Text remains left to right.
+    if(!model.scene.d&&s.id===1&&model.scene.seed%2===0){
+      c.save();c.translate(2*s.x,0);c.scale(-1,1);
+      drawCollectibleProp(s,side?s.b:s.a,accessible);c.restore()
+    }else drawCollectibleProp(s,side?s.b:s.a,accessible)
+  }
+  return page
+}
+
+/* 00B / Input and feedback
+   One logical point represents both sides, including an empty silhouette.
+   The regular radius is 36 units. A larger target stops half a unit before
+   the midpoint to its nearest neighbor. A repeat click cannot score twice.
+   The final hit runs the closing wipe before opening the report. */
+function nonOverlappingRadius(model,s,extra=0){
+  if(!extra)return radius;
+  let limit=Math.min(s.x,W-s.x,s.y,H-s.y,radius+extra);
+  for(const t of model.targets)if(s!==t)limit=Math.min(limit,(dist(t,s)-1)/2);
+  return limit
+}
+function findDifferenceAt(model,x,y,extra=0){
+  return model.targets.find(s=>dist(s,{x,y})<=nonOverlappingRadius(model,s,extra))
+}
+function stitchAt(x,y,side){
+  if(state.finish||state.paused)return;
+  if(mode===3&&elapsed()>=60){expire();return}
+  const s=findDifferenceAt(model,x,y,mode===7?18:prefs.large?8:0),now=performance.now();
+  if(s&&state.found.has(s))return;
+  state.log.push({x,y,side,time:mode===5?0:elapsed(),ok:!!s,kind:s?.key,prop:s?.prop});
+  if(s){
+    prefs.seen[s.prop]=true;
+    state.found.set(s,now);state.combo++;state.score+=8000+400*state.combo;
+    // A six-stitch chain receives the binding bonus.
+    if(state.combo%6===0)state.score+=1400;
+    playStitchTone(470*2**(Math.min(12,state.combo)/12));
+    if(state.found.size===model.scene.n){
+      state.finish=now;state.zoom=false;
+      state.stars=1+Number(mode===5||elapsed()<=state.par)+Number((gentle()||!state.errors)&&!state.hints);
+      if(mode===0){
+        const {index:i,d}=model.scene;
+        prefs.stars[i]=Math.max(state.stars,prefs.stars[i]||0);
+        prefs.medals[d]=districtMedalTier(d)
+      }
+      if(mode===1&&(!prefs.daily||prefs.daily.day!==state.day||state.score>prefs.daily.score))prefs.daily={day:state.day,score:state.score};
+      save();
+      playStitchTone(1180,.6)
+    }
+  }else{
+    state.errors++;if(!gentle())state.combo=0;state.miss={x,y,side,end:now+610};playStitchTone(133)
+  }
+  refreshPuzzleCounters();requestDraw();
+  if(s)save()
+}
+function animateClosingStitch(s,t){
+  let span=(s.kind===8||s.kind===3?33:29)+(1-t)*18;
+  local(s.x,s.y,1,()=>{
+    for(let [color,width] of wideAtlas?[[ink,11],["#fffceb",8.5],["#fe3828",6.1]]:[[ink,6.5],["#fff44b",3.8]]){
+      c.beginPath();c.arc(0,0,span,-Math.PI/2,TAU*Math.max(.04,t)-Math.PI/2);paint(null,color,width)
+    }
+    if(wideAtlas&&t>=1){
+      const x=span*.72,y=-span*.72;
+      disk(x,y,10.5,"#ffda3e",ink,2.5);
+      line(ink,3,x-5,y,x-1,y+3.5,x+5,y-4)
+    }
+    if(t<1){
+      // The needle circles the find and pulls the trailing stitch tight.
+      const angle=t*TAU-Math.PI/2;
+      local(Math.cos(angle)*span,Math.sin(angle)*span,1,()=>{
+        line(ink,5,-7,0,11,0);line(milk,3,-7,0,11,0);
+        disk(-8,0,3,gold,ink,1.2)
+      },angle+Math.PI/2);
+      c.globalAlpha=1-t;
+      for(let i=-2;i<=2;i++)line(milk,3,-20*t,i*8,20*t,i*8-3);
+      for(let i=0;i<6;i++)spark(Math.cos(i*TAU/6)*span,Math.sin(i*TAU/6)*span,1.5,"#fff756");
+      c.globalAlpha=1
+    }
+  })
+}
+
+/* 00C / Four tools
+   H   Pulse the next unsolved target for 1.85 seconds.
+   S   Blink a broad region for 2.1 seconds without drawing the answer.
+   Z   Inspect both moments through paired 2.25x lenses.
+   F   Stop the clock for 10 seconds once per timed, non-Blitz scene. */
+function pulseNextDifference(){
+  if(mode===4)return;
+  if(state.paused||state.finish)return;
+  const s=model.targets.find(t=>!state.found.has(t));
+  state.hint={s,end:performance.now()+1850};state.hints++;state.combo=0;state.zoom=false;
+  refreshPuzzleCounters();requestDraw()
+}
+function blinkUnsolvedRegion(){
+ if(state.finish||state.paused||mode===4)return;
+ const remaining=model.targets.filter(t=>!state.found.has(t));
+ const s=remaining[state.hints%remaining.length];
+ state.scan={x:Math.max(93,Math.min(507,80+Math.floor(s.x/150)*150)),y:Math.min(440,66+Math.floor(s.y/130)*130),until:performance.now()+2100};
+ state.hints++;state.combo=0;state.zoom=false;refreshPuzzleCounters();requestDraw()
+}
+function toggleTwinLenses(){
+  if(state.paused||state.finish)return;
+  state.zoom=!state.zoom;
+  if(!state.cursor)state.cursor={x:300,y:260,key:false};
+  refreshPuzzleCounters();requestDraw()
+}
+function freezeTenSeconds(){
+ if(state.finish||state.paused||state.frozen||mode===5||mode===3)return;
+ state.frozen=10000;state.thaw=performance.now()+10000;tick();refreshPuzzleCounters();playStitchTone(660)
+}
+
+/* 00D / Campaign awards
+   Stars reward completion, the par time and a clear without mistakes or hints.
+   A district pays out at 5 clears, 10 clears, 20 clears and all 60 stars.
+   Across 12 districts that yields 48 medals and a 720-star ceiling. */
+function districtProgress(d){
+ let route=routes[d],cleared=route.filter(s=>points(s.index)>0).length;
+ return {cleared,stars:route.reduce((n,s)=>n+points(s.index),0)}
+}
+function districtMedalTier(d){
+ let {cleared,stars}=districtProgress(d);
+ return Number(cleared>=5)+Number(cleared>=10)+Number(cleared===20)+Number(stars===60)
+}
+</script>
 <style>
+/* Layout / Paired landscape canvases, stacked portrait view and the #folio spread.
+   Keep desktop lettering proportional to the game, and keyboard focus visible. */
 *{box-sizing:border-box}
 :root{--ink:#132f41;--teal:#007d7e;--gold:#ffcb48;--red:#ed5838;--paper:#fff7de}
 body{margin:0;background:#e5dfcd;color:var(--ink);font:600 16px 'Trebuchet MS',sans-serif;display:grid;place-items:center;min-height:100dvh}
@@ -169,6 +370,46 @@ footer{gap:1.15em;font-size:.79em;height:3.95em}
 @media (max-width:370px){#page{font-size:2.86cqw}}
 @media (prefers-reduced-motion:reduce){#binding i.on{transition:none}}
 
+/* Wide atlas spread. The spine measures unsolved targets on both canvases. */
+.folio header{height:6.25em;padding:0 1.1em;gap:.6em}
+.folio .brand svg{width:3.3em;height:3.3em}
+.folio .brand h1{font-size:2em}
+.folio .brand small{font-size:.67em;letter-spacing:.18em}
+.folio .location small{font-size:.89em;letter-spacing:.042em}
+.folio #place{font-size:1.44em!important;line-height:1.15}
+.folio .location span,.folio .time,.folio .rule:nth-of-type(4){display:none}
+.folio .metric small,.folio .counter small{font-size:.85em;letter-spacing:.1em}
+.folio .num{font-size:1.88em;font-family:Consolas,monospace;letter-spacing:-.045em}
+.folio .metric svg{width:2em;height:2em}
+.folio .counter{padding:.48em 1.32em;background:var(--ink);color:#fff7d5;border-radius:.85em;text-align:center}
+.folio #found{display:block;font-size:2.08em;color:#ffda50}
+.folio #boards{grid-template-columns:1fr 5.25em 1fr;margin:0 .75em;border:.25em solid var(--ink);border-radius:1.05em;box-shadow:0 .19em #b39e78}
+.folio #binding{display:none}
+#spine{z-index:2;pointer-events:none;grid-column:2;grid-row:1;display:flex;align-items:center;justify-content:center;flex-direction:column;gap:1em;color:#fff5d7;text-align:center}
+#spine strong{font:1000 3.5em/1 'Segoe UI';color:#ffdc4c}
+#spine small{font-size:.85em;display:block;letter-spacing:.035em}
+#spine:before,#spine:after{content:"";height:.37em;width:6.75em;border-radius:.4em;background:#ffce56;box-shadow:0 0 0 .13em var(--ink),0 .88em #ffce56,0 .88em 0 .13em var(--ink);transform:translateY(-.43em) rotate(-5deg);margin:.9em 0}
+#spine:after{transform:translateY(-.43em) rotate(5deg)}
+#spine .track{flex-direction:column;gap:.43em;margin:.1em}
+#spine i{width:1.15em;height:1.15em;border:2px solid #ffeaa3;background:transparent;display:grid;place-items:center}
+#spine i.on{background:#ffd448;border-color:#ffd448}
+#spine i.on:before{content:"";width:.48em;height:.23em;border:solid #153349;border-width:0 0 .17em .17em;transform:translateY(-.05em) rotate(-45deg)}
+.folio nav{display:grid;grid-template-columns:1fr auto 1fr;gap:2em;height:5.77em;padding:0 1.3em}
+.folio nav .group{gap:.7em}
+.folio nav button{height:3em;padding:0 1.2em;font-size:1em;border-radius:1.6em;box-shadow:0 .18em var(--ink)}
+.folio nav button svg{height:1.5em;width:1.5em}
+.folio .captionSide{display:flex;align-items:center;font:1000 1.27em 'Segoe UI';text-transform:uppercase;letter-spacing:.08em;gap:.65em}
+.captionSide:last-child{justify-content:flex-end}
+.captionSide span{font-size:.8em;color:#076861;display:flex;align-items:center;gap:.4em;letter-spacing:.04em}
+.captionSide:last-child span{color:#b03f26}
+.captionSide b{height:1.3em;border-left:.12em solid #c9bfa7}
+.folio #strip{font-size:1.02em;height:3.37em;gap:1.5em;letter-spacing:.08em}
+.folio #strip b{font-size:1.32em}
+.folio #panel{height:37.80em}
+.folio #panel .pageTitle span{font-weight:bold}
+.folio #panel .pageTitle b{font-size:1.18em}
+.folio #panel .pageTitle h2{font-size:2em}
+.folio .vista{height:6em}
 </style></head>
 <body>
 <main id="atlas"><div id="page">
@@ -216,8 +457,51 @@ footer{gap:1.15em;font-size:.79em;height:3.95em}
   Console audit: await Atlas.verify() checks every change and hit area.
   01 · Plate register · 80 × 5 + 80 × 8 + 80 × 12 = 2,000
   District / two moments / difficulty / difference count / seed / place */
-const districts=["Harbor","Market","Observatory","Botanical","Railway","Festival","Library","Bakery Row","Aquarium","Mountain Village","Desert Caravan","Winter Fair"];
-const palettes=[["#13a8ac","#ff5e36","#ffc44d"],["#058c80","#e84447","#ffad32"],["#494ea2","#e06888","#ffc852"],["#16865d","#ed6596","#e6c640"],["#1c708c","#cc3e36","#ffab24"],["#623c8b","#f74758","#ffbd27"],["#41716b","#b7493b","#e5a03a"],["#b44455","#f78756","#ffc94e"],["#08629d","#fc6670","#54e1c1"],["#28736d","#c94831","#f3b840"],["#167e90","#d34b32","#ffbd53"],["#26769b","#e13a52","#5fc2a3"]];
+/* Route ledger                         Easy    Medium    Hard    Changes
+   Harbor                                  6        7        7       170
+   Market                                  7        6        7       167
+   Observatory                             7        7        6       163
+   Botanical                               6        7        7       170
+   Railway                                 7        6        7       167
+   Festival                                7        7        6       163
+   Library                                 6        7        7       170
+   Bakery Row                              7        6        7       167
+   Aquarium                                7        7        6       163
+   Mountain Village                        6        7        7       170
+   Desert Caravan                          7        6        7       167
+   Winter Fair                             7        7        6       163
+   Total                                  80       80       80     2,000
+
+   The stable scene index is the save key. Group routes by district name.
+   Scene 19 is Breeze Pier in Harbor. Scene 179 is Otter Square in Aquarium. */
+const districts=[
+  "Harbor",
+  "Market",
+  "Observatory",
+  "Botanical",
+  "Railway",
+  "Festival",
+  "Library",
+  "Bakery Row",
+  "Aquarium",
+  "Mountain Village",
+  "Desert Caravan",
+  "Winter Fair"
+];
+const palettes=[
+  ["#13a8ac","#ff5e36","#ffc44d"],
+  ["#058c80","#e84447","#ffad32"],
+  ["#494ea2","#e06888","#ffc852"],
+  ["#16865d","#ed6596","#e6c640"],
+  ["#1c708c","#cc3e36","#ffab24"],
+  ["#623c8b","#f74758","#ffbd27"],
+  ["#41716b","#b7493b","#e5a03a"],
+  ["#b44455","#f78756","#ffc94e"],
+  ["#08629d","#fc6670","#54e1c1"],
+  ["#28736d","#c94831","#f3b840"],
+  ["#167e90","#d34b32","#ffbd53"],
+  ["#26769b","#e13a52","#5fc2a3"]
+];
 const scenes=[
 ["Harbor","Dawn","Dusk","Easy",5,14071,"Citrus Quay"],
 ["Harbor","Dawn","Dusk","Easy",5,25718,"Foam Street"],
@@ -462,6 +746,7 @@ const scenes=[
 ].map(([district,a,b,level,n,seed,name],index)=>({district,a,b,level,n,seed,name,index,d:districts.indexOf(district)}));
 const routes=districts.map((_,d)=>scenes.filter(s=>s.d===d).sort((a,b)=>a.n-b.n||a.index-b.index));
 
+/* 01B / Canvas primitives. Logical space is 600 by 520. Each master uses twice that resolution. */
 const $=id=>document.getElementById(id), W=600,H=520, TAU=Math.PI*2;
 function rng(seed){
   return ()=>{seed=(Math.imul(seed,1664525)+1013904223)>>>0;return seed/4294967296};
@@ -896,8 +1181,9 @@ function garden(x,y,sign,r){
     }
   })
 }
-function landscape(scene,scale){
-  if(scene.d)return world(scene,scale);
+/* 03B / A shared skyline, working boat and timber pier for all 20 Harbor scenes. */
+function drawDistrictLandscape(scene,scale){
+  if(scene.d)return drawInlandAndReef(scene,scale);
   let bg=layer(scale),r=rng(scene.seed);
   reflected=scene.seed%2===0;
   if(reflected){c.translate(W,0);c.scale(-1,1)}
@@ -1264,11 +1550,11 @@ function hall(r,d,a,b,f,v){
  });
  if(d!==6)for(let i=0;i<14;i++)shrub(i*46,350,1+r(),r)
 }
-/* ═════ 04D · Local life, street furniture and prop sockets ═════
+/* ═════ 04C · Local life, street furniture and prop sockets ═════
    Every district has its own set of natural attachment points. A second
    random stream moves the figures and foreground without changing the lies.
    All foreground dressing goes into the shared master, underneath targets. */
-function arrangePlate(scene,spots){
+function arrangeDistrictProps(scene,spots){
  const d=scene.d,r=rng(scene.seed^0xa57a75);
  if(!d)return;
  // Positions in the unreflected print. Order follows each prop catalog.
@@ -1321,7 +1607,7 @@ function arrangePlate(scene,spots){
  }
  for(const {s,x,y} of placed){s.x=scene.seed%2?x:W-x;s.y=y}
 }
-function signMounts(model){
+function drawPropMounts(model){
  const d=model.scene.d;
  if(!d)return;
  for(const s of model.spots){
@@ -1573,7 +1859,7 @@ function groundDetails(scene,r,a,b,f){
 }
 
 
-/* ═════ Landmark studies · different routes through the same district ═════ */
+/* ═════ 04D · Landmark studies · different routes through the same district ═════ */
 function brassArmillary(a,b){
   rect(-84,5,168,25,wood,ink,3,6);
   rect(-28,-85,56,102,a,ink,3);
@@ -1730,7 +2016,7 @@ function switchback(r,a,b,f){
  rect(230,95,140,42,ink,f,3,6);type("EXPRESS",300,116,21,milk);
  for(let x of [239,361])line(ink,5,x,135,x,164)
 }
-function variedLandmarks(scene,r,a,b,f,v){
+function drawRouteLandmark(scene,r,a,b,f,v){
  const d=scene.d;
  if(d===1||d===7){
    if(v!==0)handcart([120,305,487,112][v],d,a,b,f)
@@ -1787,7 +2073,8 @@ function variedLandmarks(scene,r,a,b,f,v){
 }
 
 
-function world(scene,scale){
+/* 04E / Select the district landmark before dressing the foreground. Palette and route seed stay fixed across both moments. */
+function drawInlandAndReef(scene,scale){
  const v=scene.index%4;
  let bg=layer(scale),{d,seed}=scene,r=rng(seed),[a,b,f]=palettes[d];
  reflected=seed%2===0;if(reflected){c.translate(W,0);c.scale(-1,1)}
@@ -1807,7 +2094,7 @@ function world(scene,scale){
  if(d===8)reef(r,a,b,f,v);
  if(d===9||d===11)mountains(r,d,a,b,f);
  if(d===10)oasis(r,a,b,f);
- variedLandmarks(scene,r,a,b,f,v);
+ drawRouteLandmark(scene,r,a,b,f,v);
  streetDetails(scene,r,a,b,f);
  // Foreground along the street, reef floor, platform or table.
  const ground=[null,"#ffc578","#bdadd8","#bede75","#b8baba","#ffbd89","#f1ac62","#ffdaa2","#ffdb93","#bed578","#ffca72","#dbf6ff"][d];
@@ -1822,7 +2109,7 @@ function world(scene,scale){
  groundDetails(scene,r,a,b,f);
  reflected=false;return bg
 }
-/* ═════ 04C · 240 individual prop renderers · 20 per district ═════ */
+/* ═════ 04F · 240 individual prop renderers · 20 per district ═════ */
 
 const props=[
   ["Lantern",lantern],
@@ -2082,6 +2369,20 @@ const props=[
    Compatible props, caption, mutate(left, right). One change per slot.
    Moved objects straddle the hit center. A missing or added prop keeps
    the same hit circle on its empty side. Never mirror symmetric art. */
+/* Differences counted over the 240 deterministic puzzles
+   Missing            165   Hide the object only in the twin.
+   Added              162   Hide the object only in the original.
+   Color shift        165   Change the fill. Accessible mode adds stripes or dots.
+   Moved              172   Shift the object 12 units either side of the hit center.
+   Resized            176   Draw the same outline at two scales.
+   Rotated            165   Turn an asymmetric object through 1.13 radians.
+   Pattern swap       169   Exchange the marks inside a prop.
+   Number change      161   Replace the digits without moving the sign.
+   Shadow lost        169   Remove only the cast shadow.
+   Mirrored           166   Flip one asymmetric prop, independent of Mirror mode.
+   Count change       169   Replace a group of three with a pair.
+   Material change    161   Switch the finish on the same silhouette.
+   Total            2,000   Counts come from the selected targets, not candidate slots. */
 const lies=[
   ["missing", [0,6,7,13,14,16,17,19], "MISSING", (a,b)=>b.hidden=true],
   ["added", [6,7,8,14,15,16,18,19], "ADDED", (a,b)=>a.hidden=true],
@@ -2097,69 +2398,30 @@ const lies=[
   ["material change", [11,12], "MATERIAL CHANGE", (a,b)=>b.metal=true]
 ];
 const slots=[
-  [43,205],[305,106],[386,73],[471,130],[165,156],[136,232],
-  [90,321],[527,285],[477,346],[374,308],[261,320],
-  [50,424],[125,469],[189,419],[241,477],[333,462],[418,465],[493,411],[545,471],[557,384]
+  [43,205],
+  [305,106],
+  [386,73],
+  [471,130],
+  [165,156],
+  [136,232],
+  [90,321],
+  [527,285],
+  [477,346],
+  [374,308],
+  [261,320],
+  [50,424],
+  [125,469],
+  [189,419],
+  [241,477],
+  [333,462],
+  [418,465],
+  [493,411],
+  [545,471],
+  [557,384]
 ];
 const radius=36, gap=77;
-function makeScene(scene){
-  const r=rng(scene.seed^0xcafe);
-  let deck=shuffle([11,12,13,14,15,16,17,18,19],r);
-  let spots=(scene.d?locations(scene,r):slots).map(([x,y],i)=>{
-    const id=i<11?i:deck[i-11];
-    const info=scene.d?{ship:0,tower:0}:route(scene.seed);
-    if(i===1||i===9||i===10)x+=info.ship;
-    if(i===3)x+=info.tower;
-    if(!scene.d&&(i>=11||[2,6,7,8].includes(i))){
-      x+=Math.round((r()-.5)*(i===7?45:i===6?33:8));
-      y+=Math.round((r()-.5)*(i===7?24:7))
-    }
-    let a={paint:[red,sea,"#f79522","#006eab"][Math.floor(r()*4)],pattern:false,number:(id===4?27:56),
-      dx:0,angle:0,flip:false,size:1,hidden:false,metal:false,count:3,shadow:i>=11};
-    if([1,5,7].includes(id))a.paint=red;
-    if(id===4)a.paint=deep;
-    if(scene.d&&id!==4)a.paint=palettes[scene.d][Math.floor(r()*3)];
-    return {id,prop:scene.d*20+id,x:scene.seed%2?x:W-x,y,a,b:{...a},kind:-1,slot:i}
-  });
-  let kinds=shuffle(lies.map((_,k)=>k),r).slice(0,scene.n);
-  const options=k=>shuffle(spots.filter(s=>lies[k][1].includes(s.id)),r);
-  // Evergreen Tower anchors the snowman in the winter collection.
-
-  let choices=kinds.map(k=>({k,items:options(k)})).sort((a,b)=>a.items.length-b.items.length);
-  const selected=[];
-  function match(n){
-    if(n===choices.length)return true;
-    const {k,items}=choices[n];
-    for(const s of items){
-      if(selected.some(t=>dist(t,s)<gap))continue;
-      selected.push(s);s.kind=k;
-      if(match(n+1))return true;
-      selected.pop();s.kind=-1
-    }
-    return false
-  }
-  if(scene.seed===217365)choices.find(q=>q.k===0).items=spots.filter(t=>t.id===0);
-  if(!match(0))throw Error("No legal placement for "+scene.name);
-  arrangePlate(scene,spots);
-  for(let s of selected){
-    const [key,,tag,apply]=lies[s.kind];
-    apply(s.a,s.b);
-    s.label=tag+(s.kind<2?" "+props[s.prop][0].toUpperCase():"");
-    s.key=key
-  }
-  return {scene,spots,targets:selected.sort((a,b)=>a.y-b.y)}
-}
-// Cap each extra reach at its nearest neighbor's perpendicular bisector.
-function reach(model,s,extra=0){
-  if(!extra)return radius;
-  let limit=Math.min(s.x,W-s.x,s.y,H-s.y,radius+extra);
-  for(const t of model.targets)if(s!==t)limit=Math.min(limit,(dist(t,s)-1)/2);
-  return limit
-}
-function hitTest(model,x,y,extra=0){
-  return model.targets.find(s=>dist(s,{x,y})<=reach(model,s,extra))
-}
-function stamp(s,o,accessible){
+/* 05B / Draw shadow, transform, silhouette and accessible texture in the same order on both canvases. */
+function drawCollectibleProp(s,o,accessible){
   if(o.hidden)return;
   local(s.x+o.dx,s.y,o.size,()=>{
     if(o.shadow){
@@ -2179,20 +2441,8 @@ function stamp(s,o,accessible){
     }
   },o.angle)
 }
-function printPlate(model,bg,side,scale,accessible=false){
-  const page=layer(scale);
-  c.drawImage(bg,0,0,W,H);
-  signMounts(model);
-  for(let s of model.spots){
-    // The master is flipped already. Text remains left to right.
-    if(!model.scene.d&&s.id===1&&model.scene.seed%2===0){
-      c.save();c.translate(2*s.x,0);c.scale(-1,1);
-      stamp(s,side?s.b:s.a,accessible);c.restore()
-    }else stamp(s,side?s.b:s.a,accessible)
-  }
-  return page
-}
-function grade(page,side,scale,d){
+/* 05C / Lighting follows object placement so the solver can isolate every change before the color pass. */
+function applyMomentLighting(page,side,scale,d){
   const out=layer(scale);
   c.drawImage(page,0,0,W,H);
   // Only the original blue sky gets a peach finish. Keep ink intact.
@@ -2214,15 +2464,6 @@ function grade(page,side,scale,d){
   c.globalCompositeOperation="source-over";return out
 }
 const cache=new Map();
-function getPair(model,accessible){
-  const key=model.scene.d+"-"+model.scene.seed+"."+accessible;
-  if(!cache.has(key)){
-    const bg=landscape(model.scene,2);
-    cache.set(key,[0,1].map(i=>grade(printPlate(model,bg,i,2,accessible),i,2,model.scene.d)));
-    if(cache.size>3)cache.delete(cache.keys().next().value)
-  }
-  return cache.get(key)
-}
 
 /* ═══════════ 06  /  ATLAS INSTRUMENTS · inline vector icons ═══════════ */
 const icons={
@@ -2252,9 +2493,10 @@ views.forEach(el=>{el.width=W*2;el.height=H*2});
 const blank={volume:65,medals:{},seen:{},stars:{},pattern:false,large:false,sound:true};
 let prefs=blank;
 try{prefs={...blank,...JSON.parse(localStorage.getItem("twin.atlas.v1")||"{}")}}catch{}
+/* 07B / One localStorage record for the best star per scene, medals, collection, daily score and preferences. */
 function save(){try{localStorage.setItem("twin.atlas.v1",JSON.stringify(prefs))}catch{}}
 let model,pair,state,frame,audioCtx;
-function labelLocations(model){
+function reserveSpaceForLabels(model){
   const labels=[];
   for(let s of model.targets){
     const w=Math.ceil(26+measure(s.label)),h=20;
@@ -2291,7 +2533,7 @@ function labelLocations(model){
 function measure(t){
   let ctx=views[0].getContext("2d");ctx.font="900 10px Arial";return ctx.measureText(t).width
 }
-function drawTag(s){
+function drawDifferenceLabel(s){
   const {x,y,w}=s.box;
   if(s.box.leader){
     const angle=Math.atan2(y-s.y,x-s.x);
@@ -2304,26 +2546,7 @@ function drawTag(s){
     type(s.label,6,1,10,"#fffcef")
   })
 }
-function stitch(s,t){
-  let span=(s.kind===8||s.kind===3?33:29)+(1-t)*18;
-  local(s.x,s.y,1,()=>{
-    for(let [color,width] of [[ink,6.5],["#fff44b",3.8]]){
-      c.beginPath();c.arc(0,0,span,-Math.PI/2,TAU*Math.max(.04,t)-Math.PI/2);paint(null,color,width)
-    }
-    if(t<1){
-      // The needle circles the find and pulls the trailing stitch tight.
-      const angle=t*TAU-Math.PI/2;
-      local(Math.cos(angle)*span,Math.sin(angle)*span,1,()=>{
-        line(ink,5,-7,0,11,0);line(milk,3,-7,0,11,0);
-        disk(-8,0,3,gold,ink,1.2)
-      },angle+Math.PI/2);
-      c.globalAlpha=1-t;
-      for(let i=-2;i<=2;i++)line(milk,3,-20*t,i*8,20*t,i*8-3);
-      for(let i=0;i<6;i++)spark(Math.cos(i*TAU/6)*span,Math.sin(i*TAU/6)*span,1.5,"#fff756");
-      c.globalAlpha=1
-    }
-  })
-}
+/* 07C / Refresh the two visible canvases from the cache. The seam, lens, cursor and feedback animate independently of the background. */
 function draw(now=performance.now()){
   if(!state)return;
   let animate=false;
@@ -2342,9 +2565,9 @@ function draw(now=performance.now()){
     }
     for(let [s,at] of found){
       const t=Math.max(0,Math.min(1,(now-at)/330));
-      stitch(flip?{...s,x:X(s.x)}:s,t);if(t<1)animate=true
+      animateClosingStitch(flip?{...s,x:X(s.x)}:s,t);if(t<1)animate=true
     }
-    for(let [s,at] of found)if(now-at>220)drawTag(flip?{x:X(s.x),y:s.y,box:{...s.box,x:X(s.box.x)},label:s.label}:s);
+    for(let [s,at] of found)if(now-at>220&&(!wideAtlas||now-at<330))drawDifferenceLabel(flip?{x:X(s.x),y:s.y,box:{...s.box,x:X(s.box.x)},label:s.label}:s);
     if(state.scan&&now<state.scan.until){
       let {x,y}=state.scan;
       c.save();c.globalAlpha=.65+.25*Math.sin(now*.01);
@@ -2373,7 +2596,7 @@ function draw(now=performance.now()){
     }
   });
   if(state.finish&&!state.reported&&$("panel").hidden&&!$("dialog").open){
-    if(now-state.finish>1350){state.reported=true;report()}else animate=true
+    if(now-state.finish>1350){state.reported=true;showReplayHeatmapAndSplits()}else animate=true
   }
   if(animate)requestDraw()
 }
@@ -2384,6 +2607,12 @@ function requestDraw(){
    The calendar is UTC. Daily and Endless draw from the verified register.
    Endless reshuffles every block of 240, repeats the sequence from its seed
    and carries points across plates. Only Campaign writes district stars. */
+/* Mode index / Each row opens a playable rule set on the same scene register.
+   Campaign records the best stars per plate. Daily Seed rolls over at UTC midnight.
+   Endless Twin uses a seeded permutation and carries the bank into the next scene.
+   Blitz 60 counts penalties against its limit. No-Hint Master requires hard scenes.
+   Zen hides the clock. Mirror maps right-side input back to world coordinates.
+   Cozy expands the hit radius by up to 18 units and protects a child's streak. */
 const modes=[
  ["Campaign","Collect 720 stars and 48 medals across the atlas."],
  ["Daily Seed","The same puzzle for everyone until midnight UTC."],
@@ -2394,12 +2623,17 @@ const modes=[
  ["Mirror","The second moment is reflected horizontally."],
  ["Cozy","Extra reach, no penalties and unlimited pulses."]
 ];
-const medals=["Copper","Silver","Gold","Prismatic"];
+const medals=[
+  "Copper",
+  "Silver",
+  "Gold",
+  "Prismatic"
+];
 const pad=v=>String(v).padStart(2,"0"),mmss=t=>pad(Math.floor(t/60))+":"+pad(t%60);
 const utcDate=()=>new Date().toISOString().slice(0,10);
 const dailyIndex=day=>Math.floor(rng(Number(day.replaceAll("-",""))*7001)()*scenes.length);
 let mode=0,sequence=0,bank=0,runSeed=0;
-function endlessIndex(n){return shuffle(scenes,rng(runSeed+Math.floor(n/240)))[n%240].index}
+function seededEndlessScene(n){return shuffle(scenes,rng(runSeed+Math.floor(n/240)))[n%240].index}
 const gentle=()=>mode===5||mode===7;
 const stampTime=()=>state.finish||state.paused||performance.now();
 function elapsed(){
@@ -2416,20 +2650,9 @@ function tick(){
 }
 function expire(){
  state.finish=performance.now();state.timeout=true;state.stars=0;state.zoom=false;
- updateHUD();requestDraw()
+ refreshPuzzleCounters();requestDraw()
 }
-function freeze(){
- if(state.finish||state.paused||state.frozen||mode===5||mode===3)return;
- state.frozen=10000;state.thaw=performance.now()+10000;tick();updateHUD();tone(660)
-}
-function scan(){
- if(state.finish||state.paused||mode===4)return;
- const remaining=model.targets.filter(t=>!state.found.has(t));
- const s=remaining[state.hints%remaining.length];
- state.scan={x:Math.max(93,Math.min(507,80+Math.floor(s.x/150)*150)),y:Math.min(440,66+Math.floor(s.y/130)*130),until:performance.now()+2100};
- state.hints++;state.combo=0;state.zoom=false;updateHUD();requestDraw()
-}
-function updateHUD(){
+function refreshPuzzleCounters(){
  const {n,district,a,b,index,level,name}=model.scene,k=state.found.size;
  $("scene").textContent="Scene "+pad(index+1)+"/"+scenes.length;
  $("place").textContent=district;$("moments").textContent=a+" / "+b;
@@ -2440,6 +2663,7 @@ function updateHUD(){
  });
  $("name").textContent=name;
  $("difficulty").textContent=level+" · "+(mode===5?"No timer":"Par "+mmss(state.par));
+ if(wideAtlas)refreshSpread(a,b,n,k);
  $("found").textContent=k+"/"+n;$("left").textContent=n-k;
  $("score").textContent=(state.score+bank).toLocaleString("en-US");
  $("combo").textContent="×"+state.combo;
@@ -2459,13 +2683,13 @@ setInterval(tick,100);
 function start(index){
  closePanel();$("dialog").close();
  if(mode===1)index=dailyIndex(utcDate());
- if(mode===2)index=endlessIndex(sequence);
+ if(mode===2)index=seededEndlessScene(sequence);
  index=(index+240)%240;
  if(mode===4)while(scenes[index].n!==12)index=(index+1)%240;
- model=makeScene(scenes[index]);labelLocations(model);
- pair=getPair(model,prefs.pattern);
+ model=placeSeededDifferences(scenes[index]);reserveSpaceForLabels(model);
+ pair=cacheTwinCanvases(model,prefs.pattern);
  state={start:performance.now(),day:utcDate(),paused:0,finish:0,found:new Map(),errors:0,hints:0,combo:0,score:0,zoom:false,cursor:null,log:[],frozen:0,thaw:0,par:mode===3?60:model.scene.n*14};
- updateHUD();draw()
+ refreshPuzzleCounters();draw()
 }
 function switchMode(m,index=model.scene.index){
  mode=m;bank=sequence=0;
@@ -2479,7 +2703,8 @@ function advance(step=1){
  start(index)
 }
 
-function tone(freq,duration=.16){
+/* 08B / Local oscillator feedback follows the streak. No audio assets or remote services. */
+function playStitchTone(freq,duration=.16){
   if(!prefs.sound||!prefs.volume)return;
   try{
     audioCtx??=new AudioContext();
@@ -2488,56 +2713,14 @@ function tone(freq,duration=.16){
     o.connect(v);v.connect(audioCtx.destination);o.start();o.stop(now+duration)
   }catch{}
 }
-function stitchAt(x,y,side){
-  if(state.finish||state.paused)return;
-  if(mode===3&&elapsed()>=60){expire();return}
-  const s=hitTest(model,x,y,mode===7?18:prefs.large?8:0),now=performance.now();
-  if(s&&state.found.has(s))return;
-  state.log.push({x,y,side,time:mode===5?0:elapsed(),ok:!!s,kind:s?.key,prop:s?.prop});
-  if(s){
-    prefs.seen[s.prop]=true;
-    state.found.set(s,now);state.combo++;state.score+=8000+400*state.combo;
-    // A six-stitch chain receives the binding bonus.
-    if(state.combo%6===0)state.score+=1400;
-    tone(470*2**(Math.min(12,state.combo)/12));
-    if(state.found.size===model.scene.n){
-      state.finish=now;state.zoom=false;
-      state.stars=1+Number(mode===5||elapsed()<=state.par)+Number((gentle()||!state.errors)&&!state.hints);
-      if(mode===0){
-        const {index:i,d}=model.scene;
-        prefs.stars[i]=Math.max(state.stars,prefs.stars[i]||0);
-        prefs.medals[d]=medalTier(d)
-      }
-      if(mode===1&&(!prefs.daily||prefs.daily.day!==state.day||state.score>prefs.daily.score))prefs.daily={day:state.day,score:state.score};
-      save();
-      tone(1180,.6)
-    }
-  }else{
-    state.errors++;if(!gentle())state.combo=0;state.miss={x,y,side,end:now+610};tone(133)
-  }
-  updateHUD();requestDraw();
-  if(s)save()
-}
-function pulse(){
-  if(mode===4)return;
-  if(state.paused||state.finish)return;
-  const s=model.targets.find(t=>!state.found.has(t));
-  state.hint={s,end:performance.now()+1850};state.hints++;state.combo=0;state.zoom=false;
-  updateHUD();requestDraw()
-}
-function zoom(){
-  if(state.paused||state.finish)return;
-  state.zoom=!state.zoom;
-  if(!state.cursor)state.cursor={x:300,y:260,key:false};
-  updateHUD();requestDraw()
-}
-function coords(e,el){
+/* 08C / Convert either display to the same hit coordinates. Mirror reverses the second panel only. */
+function pointerToScene(e,el){
   const b=el.getBoundingClientRect();
   return {x:mode===6&&el===views[1]?W-(e.clientX-b.left)*W/b.width:(e.clientX-b.left)*W/b.width,y:(e.clientY-b.top)*H/b.height,key:false}
 }
 views.forEach((el,i)=>{
-  el.onclick=e=>{const p=coords(e,el);state.cursor=p;stitchAt(p.x,p.y,i);requestDraw()};
-  el.onpointermove=e=>{const wasKey=state.cursor?.key;state.cursor=coords(e,el);if(state.zoom||wasKey)requestDraw()};
+  el.onclick=e=>{const p=pointerToScene(e,el);state.cursor=p;stitchAt(p.x,p.y,i);requestDraw()};
+  el.onpointermove=e=>{const wasKey=state.cursor?.key;state.cursor=pointerToScene(e,el);if(state.zoom||wasKey)requestDraw()};
   el.onpointerleave=()=>{if(!state.cursor?.key){state.cursor=null;requestDraw()}}
 });
 document.addEventListener("keydown",e=>{
@@ -2545,15 +2728,15 @@ document.addEventListener("keydown",e=>{
   if($("dialog").open||e.altKey||e.metaKey||e.ctrlKey)return;
   const key=e.key.toLowerCase();
   if(state.finish)return;
-  if(key==="h"&&!e.repeat)pulse();
-  if(key==="z"&&!e.repeat)zoom();
+  if(key==="h"&&!e.repeat)pulseNextDifference();
+  if(key==="z"&&!e.repeat)toggleTwinLenses();
   if(key==="p")$("pause").click();
-  if(key==="m")atlasMap();
-  if(key==="f")freeze();
-  if(key==="s"&&!e.repeat)scan();
-  if(key==="b")showBook(model.scene.d);
+  if(key==="m")showCampaignMap();
+  if(key==="f")freezeTenSeconds();
+  if(key==="s"&&!e.repeat)blinkUnsolvedRegion();
+  if(key==="b")showPropCollection(model.scene.d);
   if(key==="g")chooseMode();
-  if(key==="escape"&&state.zoom)zoom();
+  if(key==="escape"&&state.zoom)toggleTwinLenses();
   if(key.startsWith("arrow")){
     e.preventDefault();
     if(!views.includes(document.activeElement))views[0].focus({preventScroll:true});
@@ -2569,14 +2752,6 @@ document.addEventListener("keydown",e=>{
 
 /* ═════ 09 · Campaign chart, 12 districts × 4 medal tiers, collection ═════ */
 const points=i=>prefs.stars[i]||0;
-function progress(d){
- let route=routes[d],cleared=route.filter(s=>points(s.index)>0).length;
- return {cleared,stars:route.reduce((n,s)=>n+points(s.index),0)}
-}
-function medalTier(d){
- let {cleared,stars}=progress(d);
- return Number(cleared>=5)+Number(cleared>=10)+Number(cleared===20)+Number(stars===60)
-}
 function pauseTime(){if(!state.paused)state.paused=performance.now()}
 function resume(){
  if(!state||!state.paused||$("dialog").open||!$("panel").hidden)return;
@@ -2606,9 +2781,9 @@ function panel(title,note,html){
  $("return").focus({preventScroll:true})
 }
 const thumbs=new Map();
-function atlasMap(){
- let total=routes.map((_,d)=>progress(d));
- panel("Campaign map",'<b>★ '+total.reduce((a,v)=>a+v.stars,0)+'/720</b> stars &nbsp; · &nbsp; '+routes.reduce((a,v,d)=>a+medalTier(d),0)+'/48 medals &nbsp; · &nbsp; All districts open',
+function showCampaignMap(){
+ let total=routes.map((_,d)=>districtProgress(d));
+ panel(wideAtlas?"12 districts · 240 scenes":"Campaign map",'<b>★ '+total.reduce((a,v)=>a+v.stars,0)+'/720</b> stars &nbsp; · &nbsp; '+routes.reduce((a,v,d)=>a+districtMedalTier(d),0)+'/48 medals &nbsp; · &nbsp; All districts open',
  '<div class="mapGrid">'+routes.map((route,d)=>{
   const {stars,cleared}=total[d];
   return '<button class="district" data-d="'+d+'"><div class="vista" id="pic'+d+'"><span>'+pad(d+1)+'</span></div><div class="caption"><strong>'+districts[d]+'</strong><b>★ '+stars+'/60</b><em>'+route[0].a+' / '+route[0].b+'</em><small>'+cleared+'/20</small><i style="--done:'+cleared*5+'%"></i></div></button>'
@@ -2618,7 +2793,7 @@ function atlasMap(){
    if(pass!==renderPass||d===12)return;
    let s=routes[d][d?2:routes[0].findIndex(t=>t.index===196)];
    if(!thumbs.has(d)){
-     let m=makeScene(s),bg=landscape(s,1),img=printPlate(m,bg,0,1,prefs.pattern);
+     let m=placeSeededDifferences(s),bg=drawDistrictLandscape(s,1),img=renderMoment(m,bg,0,1,prefs.pattern);
      thumbs.set(d,img)
    }
    $("pic"+d).append(thumbs.get(d));requestAnimationFrame(()=>thumb(d+1))
@@ -2627,21 +2802,22 @@ function atlasMap(){
  document.querySelectorAll(".district").forEach(el=>el.onclick=()=>chart(+el.dataset.d))
 }
 function chart(d=model.scene.d){
- const {stars}=progress(d);
+ const {stars}=districtProgress(d);
  dialog(districts[d]+" · "+stars+"/60 stars",'<div class="chart">'+routes[d].map(s=>
  '<button data-scene="'+s.index+'" title="'+s.name+'" class="'+(s.index===model.scene.index?"active":points(s.index)?"won":"")+'">'+pad(s.index+1)+'<small>'+
  (points(s.index)?"★".repeat(points(s.index)):s.level)+'</small></button>').join("")+'</div><p>Select a plate to start a campaign run.</p><button class="action" id="all">All districts</button>');
- $("all").onclick=()=>{$("dialog").close();atlasMap()};
+ $("all").onclick=()=>{$("dialog").close();showCampaignMap()};
  document.querySelectorAll(".chart button").forEach(b=>b.onclick=()=>switchMode(0,+b.dataset.scene))
 }
-function showBook(d){
+/* 09A / Browse 12 pages of 20 prop cards. Finds in any mode fill the same collection. */
+function showPropCollection(d){
  const count=Object.keys(prefs.seen).length;
  panel("Field collection",count+" / 240 finds · "+districts[d],
- '<div class="turnPage"><button class="action" id="backPage">← Previous</button><b>'+medals.map((m,i)=>(medalTier(d)>i?"◆ ":"◇ ")+m).join(" &nbsp; ")+'</b><button class="action" id="nextPage">Next →</button></div><div class="catalog">'+props.slice(d*20,d*20+20).map(([name],i)=>'<div class="'+(prefs.seen[d*20+i]?"owned":"")+'"><canvas width="120" height="120"></canvas>'+name+'</div>').join("")+'</div><p>Find an object to ink its card. Earn medals at 5, 10 and 20 clears, then at 60 stars.</p>');
- $("backPage").onclick=()=>showBook((d+11)%12);$("nextPage").onclick=()=>showBook((d+1)%12);
+ '<div class="turnPage"><button class="action" id="backPage">← Previous</button><b>'+medals.map((m,i)=>(districtMedalTier(d)>i?"◆ ":"◇ ")+m).join(" &nbsp; ")+'</b><button class="action" id="nextPage">Next →</button></div><div class="catalog">'+props.slice(d*20,d*20+20).map(([name],i)=>'<div class="'+(prefs.seen[d*20+i]?"owned":"")+'"><canvas width="120" height="120"></canvas>'+name+'</div>').join("")+'</div><p>Find an object to ink its card. Earn medals at 5, 10 and 20 clears, then at 60 stars.</p>');
+ $("backPage").onclick=()=>showPropCollection((d+11)%12);$("nextPage").onclick=()=>showPropCollection((d+1)%12);
  document.querySelectorAll(".catalog canvas").forEach((el,id)=>{
    c=el.getContext("2d");c.scale(2,2);c.lineJoin=c.lineCap="round";
-   stamp({x:30,y:30,id,prop:d*20+id},{paint:red,dx:0,size:1,angle:0,count:3,number:27},false)
+   drawCollectibleProp({x:30,y:30,id,prop:d*20+id},{paint:red,dx:0,size:1,angle:0,count:3,number:27},false)
  })
 }
 function chooseMode(){
@@ -2649,7 +2825,7 @@ function chooseMode(){
  document.querySelectorAll("[data-mode]").forEach(el=>el.onclick=()=>switchMode(+el.dataset.mode))
 }
 /* ═════ 09B · The stitch report · normalized clicks, split times, heat and replay ═════ */
-function report(){
+function showReplayHeatmapAndSplits(){
  const {log,found,errors,hints,par,stars}=state;
  const n=found.size,hits=log.filter(e=>e.ok),accuracy=Math.round(100*n/(log.length||1));
  let splits=hits.map((h,i)=>({...h,delta:h.time-(hits[i-1]?.time||0)}));
@@ -2659,7 +2835,7 @@ function report(){
  '<div class="results"><article><h3>Click replay <small id="step"></small></h3><canvas id="film" width="600" height="520"></canvas><button class="action primary" id="replay">▶ Replay clicks</button></article>'+
  '<article><h3>Miss heatmap <small>'+errors+' misses</small></h3><canvas id="heat" width="600" height="520"></canvas><p>Each red spot marks a missed click.</p></article>'+
  '<article><h3>Time splits <small>per stitch</small></h3>'+splits.map((v,i)=>'<div class="split"><small>'+pad(i+1)+' '+v.kind+'</small><i style="width:'+Math.max(2,30*v.delta/max)+'%"></i><b>'+(mode===5?"—":v.delta+"s")+'</b></div>').join("")+'<div class="actions"><button class="action" id="again">Retry</button><button class="action primary" id="toMap">Map</button></div></article></div>');
- $("again").onclick=()=>start(model.scene.index);$("toMap").onclick=atlasMap;
+ $("again").onclick=()=>start(model.scene.index);$("toMap").onclick=showCampaignMap;
  const heat=$("heat").getContext("2d");
  heat.drawImage(pair[0],0,0,W,H);heat.fillStyle="#092134a6";heat.fillRect(0,0,W,H);
  for(let {x,y,ok} of log)if(!ok){
@@ -2692,7 +2868,7 @@ $("settings").onclick=()=>{
  }).join("")+'<button id="apply" class="action primary">Done</button>');
  $("volume").oninput=e=>{prefs.volume=+e.target.value;save()};
  for(let id of ["pattern","large","sound"])$(id).onchange=()=>{
-   prefs[id]=$(id).checked;save();pair=getPair(model,prefs.pattern);requestDraw()
+   prefs[id]=$(id).checked;save();pair=cacheTwinCanvases(model,prefs.pattern);requestDraw()
  };
  $("apply").onclick=()=>$("dialog").close()
 };
@@ -2701,12 +2877,53 @@ $("pause").onclick=()=>{
  dialog("Time paused",'<p>Find differences on either side. A miss normally adds five seconds and breaks your combo. Six consecutive finds earn a 1,400 point bonus.</p><p>Arrows move · Shift for precision · Enter to stitch<br>Z magnifier · H hint pulse · F freeze clock for 10s<br>S seam scanner · M map · G modes · B collection</p><p>Campaign stars reward completion, meeting par and a perfect run without hints.</p><button class="action primary" id="resume">Resume</button>');
  $("resume").onclick=()=>$("dialog").close()
 };
-$("map").onclick=atlasMap;$("book").onclick=()=>showBook(model.scene.d);$("modes").onclick=chooseMode;
-$("freeze").onclick=freeze;$("scan").onclick=scan;
-$("zoom").onclick=zoom;$("hint").onclick=pulse;$("level").onclick=()=>chart();
+$("map").onclick=showCampaignMap;$("book").onclick=()=>showPropCollection(model.scene.d);$("modes").onclick=chooseMode;
+$("freeze").onclick=freezeTenSeconds;$("scan").onclick=blinkUnsolvedRegion;
+$("zoom").onclick=toggleTwinLenses;$("hint").onclick=pulseNextDifference;$("level").onclick=()=>chart();
 $("prev").onclick=()=>advance(-1);$("next").onclick=()=>advance();
 $("restart").onclick=()=>start(model.scene.index);
-start(196);
+/* Wide reading view. Same click listeners, clock, seed, hint cost and targets.
+   Open #folio on desktop to compare the pictures without permanent label boxes. */
+const wideAtlas=location.hash==="#folio"&&innerWidth>innerHeight&&innerWidth>=900;
+function openAtlasSpread(){
+ document.body.classList.add("folio");
+ const find=s=>document.querySelector(s);
+ const rail=document.createElement("div");
+ rail.id="spine";
+ rail.innerHTML='<div><strong id="remain"></strong><small>To find</small></div>';
+ rail.append($("track"));$("boards").append(rail);
+ const metric=id=>$(id).closest(".metric");
+ const score=metric("score"),flame=metric("combo"),clock=metric("clock");
+ flame.querySelector("small").textContent="Streak";
+ const tips=score.cloneNode(true);
+ tips.querySelector("small").textContent="Hints";
+ tips.querySelector("b").id="tips";
+ tips.querySelector("svg").innerHTML=icons.hint.replace("#fff9d9","#ffd851");
+ find("header").insertBefore(tips,$("pause"));
+ for(const e of [score,flame,tips,clock])find("header").insertBefore(e,$("pause"));
+ const badge=$("found"),left=$("left");
+ find(".counter").innerHTML="<div><small>Found</small></div>";
+ find(".counter div").append(badge);
+ rail.append(left);
+ $("left").hidden=true;
+ const nav=find("nav");
+ for(const child of nav.children)child.hidden=true;
+ nav.insertAdjacentHTML("beforeend",'<div class="captionSide">Original<b></b><span id="before"></span></div><div class="group" id="tools"></div><div class="captionSide"><span id="after"></span><b></b>Twin</div>');
+ ["before","after"].forEach((id,i)=>$(id).append(findAllTimes()[i].firstElementChild.cloneNode(true),document.createTextNode(" ")));
+ for(const id of ["hint","scan","zoom"])$("tools").append($(id));
+ $("zoom").lastChild.textContent="Lens";
+ $("scan").innerHTML='<svg viewBox="0 0 24 24" stroke="currentColor" fill="none" stroke-width="2"><path d="M1 12Q12 -4 23 12Q12 28 1 12Z"/><circle cx="12" cy="12" r="4" fill="#ff8965"/></svg>Blink';
+ $("scan").title="Blink a region with the seam scanner (S)";
+ $("strip").innerHTML=[["240","Scenes"],["2,000","Differences"],["12","Districts"],["720","Stars"],["8","Modes"]].map(([v,k])=>"<span><b>"+v+"</b> "+k+"</span>").join("<i></i>")
+}
+function findAllTimes(){return document.querySelectorAll(".time")}
+function refreshSpread(a,b,n,k){
+ $("before").lastChild.data=a;$("after").lastChild.data=b;
+ $("tips").textContent=state.hints;
+ $("remain").textContent=n-k
+}
+if(wideAtlas)openAtlasSpread();
+start(18);
 
 /* ═══════════ 10  /  OFFLINE SOLVER · audit all 2,000 differences ═══════════
    Console: await Atlas.verify(). Rebuild every seed independently,
@@ -2717,7 +2934,8 @@ function pixels(page){
   const raster=layer(1);c.drawImage(page,0,0,W,H);
   return c.getImageData(0,0,W,H).data
 }
-function compare(model,pages,gradedPages){
+/* 10A / Inspect RGBA pairs at each pixel center. Contrast must survive the lighting pass. */
+function measurePixelDifferences(model,pages,gradedPages){
   const [a,b]=pages.map(pixels),[left,right]=gradedPages.map(pixels);
   const stats=model.targets.map(t=>({prop:props[t.prop][0],kind:t.key,x:t.x,y:t.y,pixels:0,strong:0,minX:W,minY:H,maxX:0,maxY:0}));
   let outside=0,total=0;
@@ -2739,14 +2957,15 @@ function compare(model,pages,gradedPages){
   for(let t of stats){t.width=t.maxX-t.minX+1;t.height=t.maxY-t.minY+1}
   return {outside,total,stats}
 }
-async function verify(){
+/* 10B / Audit every seed twice. A color shift needs at least 300 strong pixels. All other kinds need 100. Check the two click centers, the normal, large and Cozy radii, and the area outside every target. */
+async function verifyAllScenesAndHitZones(){
   let collectible=new Set(),counts=Object.fromEntries(lies.map(([k])=>[k,0])),rows=[];
   for(const scene of scenes){
-    const m=makeScene(scene),issues=[];
-    if(JSON.stringify(m)!==JSON.stringify(makeScene(scene)))issues.push("seed");
+    const m=placeSeededDifferences(scene),issues=[];
+    if(JSON.stringify(m)!==JSON.stringify(placeSeededDifferences(scene)))issues.push("seed");
     if(m.targets.length!==scene.n)issues.push("count");
-    const bg=landscape(scene,2),pages=[0,1].map(side=>printPlate(m,bg,side,2));
-    const proof=compare(m,pages,pages.map((page,i)=>grade(page,i,2,scene.d)));
+    const bg=drawDistrictLandscape(scene,2),pages=[0,1].map(side=>renderMoment(m,bg,side,2));
+    const proof=measurePixelDifferences(m,pages,pages.map((page,i)=>applyMomentLighting(page,i,2,scene.d)));
     // Inspect the 2x master too. Compare full RGBA words, before grading.
     const raw=pages.map(p=>new Uint32Array(p.getContext("2d").getImageData(0,0,W*2,H*2).data.buffer));
     proof.outside2x=0;
@@ -2759,8 +2978,8 @@ async function verify(){
     // Only additional ink is drawn on the color-shift object.
     const colors=m.targets.filter(t=>t.kind===2);
     if(colors.length){
-      const assisted=[0,1].map(i=>printPlate(m,bg,i,2,true));
-      const alt=compare(m,assisted,assisted.map((p,i)=>grade(p,i,2,scene.d)));
+      const assisted=[0,1].map(i=>renderMoment(m,bg,i,2,true));
+      const alt=measurePixelDifferences(m,assisted,assisted.map((p,i)=>applyMomentLighting(p,i,2,scene.d)));
       if(alt.outside||alt.stats.some(t=>t.kind==="color shift"&&t.strong<300))issues.push("colorblind");
     }
     if(proof.outside)issues.push("off target "+proof.outside);
@@ -2768,13 +2987,13 @@ async function verify(){
     for(let [index,s] of m.targets.entries()){
       counts[s.key]++;collectible.add(s.prop);
       const t=proof.stats[index];
-      t.normal=radius;t.large=reach(m,s,8);t.cozy=reach(m,s,18);
+      t.normal=radius;t.large=nonOverlappingRadius(m,s,8);t.cozy=nonOverlappingRadius(m,s,18);
       if(t.large<=radius||t.cozy<t.large)issues.push("reach "+s.key);
-      for(let u of m.targets)if(u!==s&&reach(m,u,18)+t.cozy>=dist(s,u))issues.push("cozy overlap");
+      for(let u of m.targets)if(u!==s&&nonOverlappingRadius(m,u,18)+t.cozy>=dist(s,u))issues.push("cozy overlap");
       if(t.strong<(s.kind===2?300:100)||t.width<13||t.height<8)issues.push("contrast "+s.key);
       if(Math.min(s.x,s.y,W-s.x,H-s.y)<radius+2)issues.push("clipped "+s.key);
       for(let o of [s.a,s.b]){
-        if(hitTest(m,s.x+o.dx,s.y)!==s)issues.push("hit "+s.key)
+        if(findDifferenceAt(m,s.x+o.dx,s.y)!==s)issues.push("hit "+s.key)
       }
       for(let u of m.targets)if(s!==u)nearest=Math.min(nearest,dist(s,u))
     }
@@ -2799,7 +3018,7 @@ async function verify(){
   return {manifest,valid:valid&&rows.every(row=>!row.issues.length),passed:rows.filter(row=>!row.issues.length).length,scenes:rows.length,counts,
     props:props.length,differences:rows.reduce((n,row)=>n+row.stats.length,0),rows}
 }
-window.Atlas={verify};
+window.Atlas={verify:verifyAllScenesAndHitZones};
 </script>
 </body>
 </html>
